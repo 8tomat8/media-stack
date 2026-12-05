@@ -1,0 +1,4 @@
+# scrape.yml: installed as /volume2/monitoring/scrape.d/media-stack.yml
+- job_name: qbittorrent-exporter
+  static_configs:
+    - targets: ["qbittorrent-exporter:8000"]

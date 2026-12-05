@@ -223,23 +223,25 @@ location /qbt/ {
 
 ## Monitoring
 
-Separate compose project `monitoring` in [`monitoring/`](monitoring/) ([`docker-compose.yml`](monitoring/docker-compose.yml)). It never touches the root project or `gateway` and publishes no ports.
+Separate compose project `monitoring` in [`monitoring/`](monitoring/) ([`docker-compose.yml`](monitoring/docker-compose.yml)). It never touches the root project or `gateway` and publishes no ports. Grafana (`https://grafana.ms.${DOMAIN}`, home page `Server overview`), the metrics store VictoriaMetrics, node-exporter and telegraf live in home-gateway's compose project `gateway` (its README, "Monitoring").
 
 | service | purpose | mem limit |
 |---|---|---|
-| `victoriametrics` | metrics store ([`scrape.yml`](monitoring/victoriametrics/scrape.yml)), 1y retention | 512m |
-| `node-exporter` | host metrics | 64m |
-| `telegraf` | per-container metrics ([`telegraf.conf`](monitoring/telegraf/telegraf.conf)) | 128m |
 | `qbittorrent-exporter` | qBittorrent WebUI API metrics | 128m |
-| `grafana` | [dashboards](monitoring/grafana/dashboards/) + [alerting](monitoring/grafana/provisioning/) | 1g |
 | `vectorchord` | Postgres for Streamystats | 1g |
 | `streamystats-job-server` | Jellyfin sync, the durable watch-history archive | 1g |
 | `streamystats-nextjs` | Streamystats UI, on demand only (`--profile ui`) | 512m |
 
-- `https://grafana.ms.${DOMAIN}`: PocketID OIDC login, no local admin.
-- Home dashboard: [`overview.json`](monitoring/grafana/dashboards/overview.json) (`Server overview`), a one-screen summary of host, containers, disks, network, VPN/qBittorrent and alerts.
-- [`jellyfin-usage.json`](monitoring/grafana/dashboards/jellyfin-usage.json) (`Jellyfin usage`, linked from `Server overview`): one screen of top titles, hours per user, recent history, never-watched titles and a weekday × hour heatmap, read from the Streamystats Postgres as `grafanareader`.
+- [`jellyfin-usage.json`](monitoring/fragments/dashboards/jellyfin-usage.json) (`Jellyfin usage`, a button on `Server overview`): one screen of top titles, hours per user, recent history, never-watched titles and a weekday × hour heatmap, read from the Streamystats Postgres as `grafanareader`.
 - `https://streamystats.ms.${DOMAIN}`: owner only, PocketID edge login (`oidc-auth@file`) plus Streamystats' Jellyfin login; needed only to change Streamystats settings. First run: Jellyfin URL `http://vpn:8096` + a new Jellyfin API key.
+
+### Fragments
+
+[`monitoring/fragments/`](monitoring/fragments/) holds what this stack adds to the monitoring core: [`scrape.yml`](monitoring/fragments/scrape.yml) (the `qbittorrent-exporter` scrape job), [`dashboards/`](monitoring/fragments/dashboards/) (`Jellyfin usage`) and [`install.sh`](monitoring/fragments/install.sh). On every `up` the one-shot service `monitoring-install` copies them to `/volume2/monitoring` (`scrape.d/media-stack.yml`, `dashboards/media-stack/`) and exits; the core picks them up within 30 s. It needs the core first: the network `monitoring` and `/volume2/monitoring` with `scrape.d/` and `dashboards/`. Remove media-stack from the core:
+
+```bash
+rm -r /volume2/monitoring/scrape.d/media-stack.yml /volume2/monitoring/dashboards/media-stack
+```
 
 ### Streamystats
 
@@ -269,11 +271,10 @@ SQL
 `docker compose` needs these variables (it refuses to start while one is missing):
 
 - `DOMAIN`: same as the root stack.
-- `TELEGRAM_BOT_TOKEN`: `@BotFather` → `/newbot`. `TELEGRAM_CHAT_ID`: press Start in the bot, then `curl -s "https://api.telegram.org/bot<token>/getUpdates" | jq '.result[].message.chat.id'`.
-- `GF_AUTH_GENERIC_OAUTH_CLIENT_ID` / `GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET`: PocketID client `Grafana`, callback `https://grafana.ms.${DOMAIN}/login/generic_oauth`, allowed user groups = owner only.
 - `QBITTORRENT_API_KEY`: qBittorrent → Options → WebUI → API Key.
 - `POSTGRES_PASSWORD`, `SESSION_SECRET`, `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`: random strings (`openssl rand -hex 24`, `openssl rand -base64 32`, `openssl rand -hex 16`).
-- `GRAFANAREADER_PASSWORD`: random string (`openssl rand -hex 24`), the `grafanareader` Postgres role password.
+
+Not read by this compose file: `GRAFANAREADER_PASSWORD`, a random string (`openssl rand -hex 24`), the `grafanareader` Postgres role password. It has two consumers: the one-time role setup above (from `.env.secrets` here), and Grafana in home-gateway, whose compose file requires it in `~/home-gateway/.env`. Both must hold the same value.
 
 ### Deploy (on the NAS)
 
@@ -281,32 +282,18 @@ SQL
 cd /home/8tomat8/media-stack
 [ "$(stat -c %g /var/run/docker.sock)" = 121 ] && docker inspect -f '{{.Name}} {{.State.StartedAt}}' $(docker ps -q) | sort > /tmp/started-before.txt
 git pull --ff-only
-mkdir -p config/monitoring/{grafana,victoriametrics,vectorchord}
+mkdir -p config/monitoring/vectorchord
 sudo cp monitoring/monitoring-compose.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now monitoring-compose.service
 ```
 
-Verify: the same `docker inspect` line into `/tmp/started-after.txt`; `diff` shows only the 7 new containers (`streamystats-nextjs` stays off). Grafana → Alerting → Contact points → `telegram` → Test. Crash-loop test: `docker run -d --name crashtest --restart always alpine:3 sh -c 'sleep 5; exit 1'`, expect `ContainerCrashLoop` within ~5 min, then `docker rm -f crashtest`.
+Verify: the same `docker inspect` line into `/tmp/started-after.txt`; `diff` shows only the 3 new containers (`streamystats-nextjs` stays off). The installer has exited by then, so `docker ps -q` omits it; check it separately: `docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' media-stack-monitoring-install` prints `exited 0`. Grafana → Alerting → Contact points → `telegram` → Test. Crash-loop test: `docker run -d --name crashtest --restart always alpine:3 sh -c 'sleep 5; exit 1'`, expect `ContainerCrashLoop` within ~5 min, then `docker rm -f crashtest`.
 
 Rollback: `sudo systemctl disable --now monitoring-compose.service` (runs `docker compose -p monitoring down`; data stays in `config/monitoring/`).
 
 ### Alerts
 
-Rules in [`alerting.yml`](monitoring/grafana/provisioning/alerting/alerting.yml), sent to Telegram.
-
-| alert | fires when |
-|---|---|
-| `HostMemoryLow` | MemAvailable < 25% of RAM for 10m |
-| `HostCpuSaturated` | CPU PSI > 0.5 for 15m |
-| `ContainerCrashLoop` | a container restarted 3+ times in 15m |
-| `ContainerNotRunning` | a compose container (not `streamystats-nextjs`) exited/dead/restarting/created for 5m |
-| `ContainerUnhealthy` | healthcheck unhealthy for 5m |
-| `ContainerMissing` | a compose container (not `streamystats-nextjs`) seen in the last day is gone for 5m |
-| `DiskSpaceLow` | `/`, `/volume1` or `/volume2` < 20% free for 15m |
-| `ScrapeTargetDown` | a scrape target down for 3m |
-| `QbittorrentDown` | qBittorrent WebUI API not answering for 5m |
-
-Tuning: edit `alerting.yml`, `git pull --ff-only` on the NAS, then `docker restart grafana`.
+Alert rules, their table and tuning live in home-gateway's README, "Monitoring".
 
 Optional, each needs a maintenance window:
 
