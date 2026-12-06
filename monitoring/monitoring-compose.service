@@ -13,7 +13,8 @@ User=8tomat8
 EnvironmentFile=/home/8tomat8/.secrets/media-stack.keys
 # ../.env.secrets supplies DOMAIN; .env.secrets the monitoring secrets.
 ExecStart=/home/8tomat8/.local/bin/dotenvx run --strict -f ../.env.secrets -f .env.secrets -- /usr/bin/docker compose -p monitoring up -d
-ExecStop=/home/8tomat8/.local/bin/dotenvx run --strict -f ../.env.secrets -f .env.secrets -- /usr/bin/docker compose -p monitoring down
+# No ExecStop: `compose down` would delete the containers at every shutdown. Docker stops them
+# itself, and their restart policy (unless-stopped) brings them back when Docker starts.
 TimeoutStartSec=0
 
 [Install]
