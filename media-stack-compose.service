@@ -1,19 +1,25 @@
 [Unit]
 Description=Media Stack Docker Compose Service
-Requires=docker.service
+# Wants=, not Requires=: Docker's first start fails while /volume1 is not mounted, and Requires= would cancel this unit with it.
+Wants=docker.service
 After=docker.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-WorkingDirectory=/home/8tomat8/media-stack
-# User= keeps root from executing the user-writable dotenvx binary; docker group membership is enough for compose.
+# docker group membership is enough for compose.
 User=8tomat8
-# One line: DOTENV_PRIVATE_KEY_SECRETS=<private key, 1Password "dotenvx (02C 699)">. chmod 600, outside the repo.
-EnvironmentFile=/home/8tomat8/.secrets/media-stack.keys
-ExecStart=/home/8tomat8/.local/bin/dotenvx run --strict -f .env.secrets -- /usr/bin/docker compose up -d
-ExecStop=/home/8tomat8/.local/bin/dotenvx run --strict -f .env.secrets -- /usr/bin/docker compose down
-TimeoutStartSec=0
+# The gate: /volume1, /volume2 and /home are not fstab mounts, so RequiresMountsFor= would not wait for them.
+ExecStartPre=/usr/bin/timeout 600 /bin/sh -c 'until /usr/bin/mountpoint -q /volume1 && /usr/bin/mountpoint -q /volume2 && /usr/bin/mountpoint -q /home && /usr/bin/docker info >/dev/null 2>&1; do sleep 2; done'
+# Starts whatever Docker could not restore before /volume2 was mounted. Running containers are left alone.
+# /home is touched only here, after the gate.
+# media-stack.keys is one line: DOTENV_PRIVATE_KEY_SECRETS=<private key, 1Password "dotenvx (02C 699)">. Read as text, never run.
+ExecStart=/bin/sh -c 'cd /home/8tomat8/media-stack && k=$$(sed -n "s/^DOTENV_PRIVATE_KEY_SECRETS=//p" /home/8tomat8/.secrets/media-stack.keys) && [ -n "$$k" ] && export DOTENV_PRIVATE_KEY_SECRETS="$$k" && exec /home/8tomat8/.local/bin/dotenvx run --strict -f .env.secrets -- /usr/bin/docker compose up -d --no-recreate'
+# No ExecStop: `docker compose down` would delete the containers at every shutdown.
+TimeoutStartSec=900
+Restart=on-failure
+RestartSec=15
 
 [Install]
 WantedBy=multi-user.target

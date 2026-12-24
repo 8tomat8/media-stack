@@ -75,7 +75,7 @@ services:
   streamystats-job-server:
     <<: *common
     container_name: streamystats-job-server
-    image: ghcr.io/fredrikburmester/streamystats-job-server:v2.22.2
+    image: ghcr.io/fredrikburmester/streamystats-job-server:v2.23.0
     mem_limit: 1g
     memswap_limit: 1g
     depends_on:
